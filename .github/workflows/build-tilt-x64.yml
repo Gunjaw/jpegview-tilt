@@ -1,0 +1,36 @@
+name: Build JPEGView tilt x64
+
+on:
+  push:
+    branches:
+      - tilt-wheel-build
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Setup WTL
+        shell: pwsh
+        run: git submodule update --init deps/WTL-sf
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+      - name: Build JPEGView x64 Release (no installer)
+        shell: pwsh
+        run: msbuild src/JPEGView.sln /t:JPEGView /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /verbosity:minimal
+      - name: Package portable files
+        shell: pwsh
+        run: |
+          if (!(Test-Path "src/JPEGView/bin/x64/Release/JPEGView.exe")) {
+            throw "JPEGView.exe not found in expected output folder"
+          }
+      - name: Upload portable JPEGView
+        uses: actions/upload-artifact@v4
+        with:
+          name: JPEGView-tilt-x64-portable
+          path: src/JPEGView/bin/x64/Release/
+          if-no-files-found: error
