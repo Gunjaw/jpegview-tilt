@@ -947,6 +947,34 @@ LRESULT CMainDlg::OnMouseWheel(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, 
 	return 0;
 }
 
+// Horizontal wheel tilt: follow the configured unmodified Left/Right key mappings.
+// This also supports user-selected lossless JPEG rotation commands.
+LRESULT CMainDlg::OnMouseHWheel(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
+	if (m_pPanelMgr->IsModalPanelShown()) {
+		return 0;
+	}
+
+	int nDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+	if (nDelta == 0) {
+		return 0;
+	}
+
+	// A physical tilt may generate several messages; suppress accidental double rotation.
+	static DWORD s_dwLastTiltTime = 0;
+	DWORD dwNow = ::GetTickCount();
+	if (s_dwLastTiltTime != 0 && (dwNow - s_dwLastTiltTime) < 250) {
+		return 0;
+	}
+
+	int nKeyCode = nDelta < 0 ? VK_LEFT : VK_RIGHT;
+	int nCommand = m_pKeyMap->GetCommandIdForKey(nKeyCode, false, false, false);
+	if (nCommand > 0) {
+		s_dwLastTiltTime = dwNow;
+		ExecuteCommand(nCommand);
+	}
+	return 0;
+}
+
 LRESULT CMainDlg::OnKeyDown(UINT /*uMsg*/, WPARAM wParam, LPARAM /*lParam*/, BOOL& /*bHandled*/) {
 	bool bCtrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
 	bool bShift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
