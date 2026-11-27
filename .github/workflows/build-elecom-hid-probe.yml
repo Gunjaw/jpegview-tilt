@@ -1,0 +1,32 @@
+name: Build ELECOM HID probe x64
+on:
+  push:
+    branches:
+      - elecom-hid-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S tools/elecom-hid-probe -B tools/elecom-hid-probe/build -A x64
+      - name: Build Release
+        run: cmake --build tools/elecom-hid-probe/build --config Release --parallel
+      - name: Verify exe
+        shell: pwsh
+        run: |
+          $exe = "tools/elecom-hid-probe/build/Release/elecom-hid-probe.exe"
+          if (!(Test-Path $exe)) { throw "Output EXE missing" }
+          Get-Item $exe | Format-List Name,Length,LastWriteTime
+      - name: Upload stand-alone EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: ELECOM-M-XT4DR-HID-probe-x64
+          path: tools/elecom-hid-probe/build/Release/elecom-hid-probe.exe
+          if-no-files-found: error
