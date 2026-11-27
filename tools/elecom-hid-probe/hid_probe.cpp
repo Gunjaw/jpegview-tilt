@@ -138,6 +138,72 @@ std::string collectionName(const std::wstring& path) {
     return "HID";
 }
 
+// Decode the input capabilities from Windows' parsed HID report descriptor.
+// The device may have extra physical bits not advertised by these capabilities.
+void dumpInputCaps(const std::string& collection, PHIDP_PREPARSED_DATA prep, const HIDP_CAPS& caps) {
+    std::cout << "[" << collection << " DESCRIPTOR] InputButtonCaps="
+              << caps.NumberInputButtonCaps
+              << " InputValueCaps=" << caps.NumberInputValueCaps
+              << " InputDataIndices=" << caps.NumberInputDataIndices << "\n";
+
+    if (caps.NumberInputButtonCaps > 0 && caps.NumberInputButtonCaps < 256) {
+        USHORT n = caps.NumberInputButtonCaps;
+        std::vector<HIDP_BUTTON_CAPS> buttons(n);
+        NTSTATUS status = HidP_GetButtonCaps(HidP_Input, buttons.data(), &n, prep);
+        if (status == HIDP_STATUS_SUCCESS) {
+            for (USHORT i = 0; i < n; ++i) {
+                const auto& b = buttons[i];
+                std::cout << "[" << collection << " BUTTON] UsagePage=0x"
+                          << std::hex << std::uppercase << std::setw(4) << std::setfill('0')
+                          << b.UsagePage << std::dec
+                          << " ReportID=" << unsigned(b.ReportID)
+                          << " LinkCollection=" << b.LinkCollection;
+                if (b.IsRange) {
+                    std::cout << " UsageMin=" << b.Range.UsageMin
+                              << " UsageMax=" << b.Range.UsageMax;
+                    if (b.UsagePage == 0x09 && b.Range.UsageMin == 1) {
+                        std::cout << "  <<< Windows declares buttons 1.."
+                                  << b.Range.UsageMax;
+                    }
+                } else {
+                    std::cout << " Usage=" << b.NotRange.Usage;
+                }
+                std::cout << "\n";
+            }
+        } else {
+            std::cout << "[" << collection << " DESCRIPTOR] HidP_GetButtonCaps failed: 0x"
+                      << std::hex << static_cast<unsigned long>(status) << std::dec << "\n";
+        }
+    }
+
+    if (caps.NumberInputValueCaps > 0 && caps.NumberInputValueCaps < 256) {
+        USHORT n = caps.NumberInputValueCaps;
+        std::vector<HIDP_VALUE_CAPS> values(n);
+        NTSTATUS status = HidP_GetValueCaps(HidP_Input, values.data(), &n, prep);
+        if (status == HIDP_STATUS_SUCCESS) {
+            for (USHORT i = 0; i < n; ++i) {
+                const auto& v = values[i];
+                std::cout << "[" << collection << " VALUE] UsagePage=0x"
+                          << std::hex << std::uppercase << std::setw(4) << std::setfill('0')
+                          << v.UsagePage << std::dec
+                          << " ReportID=" << unsigned(v.ReportID)
+                          << " BitSize=" << v.BitSize
+                          << " ReportCount=" << v.ReportCount;
+                if (v.IsRange) {
+                    std::cout << " UsageMin=" << v.Range.UsageMin
+                              << " UsageMax=" << v.Range.UsageMax;
+                } else {
+                    std::cout << " Usage=" << v.NotRange.Usage;
+                }
+                std::cout << "\n";
+            }
+        } else {
+            std::cout << "[" << collection << " DESCRIPTOR] HidP_GetValueCaps failed: 0x"
+                      << std::hex << static_cast<unsigned long>(status) << std::dec << "\n";
+        }
+    }
+}
+
 void monitor(Target d, std::atomic<bool>& stop) {
     HANDLE h = CreateFileW(d.path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -210,7 +276,7 @@ void monitor(Target d, std::atomic<bool>& stop) {
 } // namespace
 
 int main() {
-    std::cout << "ELECOM M-XT4DR HID PROBE  v1.1  [DEVICE READ ONLY]\n"
+    std::cout << "ELECOM M-XT4DR HID PROBE  v1.2  [DEVICE READ ONLY]\n"
               << "Target VID:PID = 056E:00FD\n"
               << "No device changes, installs, registry writes, or network access.\n\n";
     GUID hidGuid;
@@ -268,6 +334,7 @@ int main() {
                 t.usagePage = caps.UsagePage;
                 t.usage = caps.Usage;
                 t.inputLen = caps.InputReportByteLength;
+                dumpInputCaps(t.collection, prep, caps);
             }
             HidD_FreePreparsedData(prep);
         }
@@ -319,10 +386,11 @@ int main() {
 
     std::cout << "\nTEST:\n"
               << "  1. Do NOT move the trackball while testing (avoid report spam).\n"
-              << "  2. Left/right-click normally: expect [COL01 RawInput] lines.\n"
-              << "  3. Press ring-finger Fn button 3 times slowly: look for vendor [COL] lines.\n"
-              << "  4. Press a known side button for comparison.\n"
-              << "  5. Copy the output, then press ENTER to finish.\n"
+              << "  2. Check [COL01 BUTTON] to see whether Windows declares 5 or 6.\n"
+              << "  3. Left/right-click normally: expect [COL01 RawInput] lines.\n"
+              << "  4. Press ring-finger Fn button 3 times slowly: look for vendor [COL] lines.\n"
+              << "  5. Press a known side button for comparison.\n"
+              << "  6. Copy the output, then press ENTER to finish.\n"
               << "  If nothing changes, report that too.\n\n"
               << "Listening... Press ENTER to stop.\n" << std::flush;
     std::string unused;
