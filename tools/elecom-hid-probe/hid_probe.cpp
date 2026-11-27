@@ -26,6 +26,96 @@ constexpr USHORT kVid = 0x056E;
 constexpr USHORT kPid = 0x00FD;
 std::mutex g_console;
 
+// Raw Input validates that the probe can see ordinary mouse buttons (1..5).
+// This is diagnostic only; Windows Raw Input still cannot represent button 6.
+std::atomic<bool> g_rawReady{false};
+
+bool isTargetRawMouse(HANDLE hDevice) {
+    UINT chars = 0;
+    if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &chars) == UINT(-1) || chars == 0) return false;
+    std::vector<wchar_t> device(chars + 1, L'\0');
+    if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, device.data(), &chars) == UINT(-1)) return false;
+    std::wstring name(device.data());
+    std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return (c >= L'a' && c <= L'z') ? wchar_t(c - 32) : c; });
+    return name.find(L"VID_056E&PID_00FD") != std::wstring::npos;
+}
+
+LRESULT CALLBACK rawWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INPUT) {
+        UINT bytes = 0;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, nullptr, &bytes, sizeof(RAWINPUTHEADER)) == 0 && bytes >= sizeof(RAWINPUTHEADER) && bytes < 65536) {
+            std::vector<BYTE> data(bytes);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, data.data(), &bytes, sizeof(RAWINPUTHEADER)) == bytes) {
+                auto* input = reinterpret_cast<RAWINPUT*>(data.data());
+                if (input->header.dwType == RIM_TYPEMOUSE && isTargetRawMouse(input->header.hDevice)) {
+                    USHORT flags = input->data.mouse.usButtonFlags;
+                    if (flags != 0) {
+                        std::ostringstream os;
+                        os << "[COL01 RawInput] ";
+                        struct FlagName { USHORT bit; const char* name; };
+                        const FlagName mapping[] = {
+                            { RI_MOUSE_LEFT_BUTTON_DOWN, "LeftDown" }, { RI_MOUSE_LEFT_BUTTON_UP, "LeftUp" },
+                            { RI_MOUSE_RIGHT_BUTTON_DOWN, "RightDown" }, { RI_MOUSE_RIGHT_BUTTON_UP, "RightUp" },
+                            { RI_MOUSE_MIDDLE_BUTTON_DOWN, "MiddleDown" }, { RI_MOUSE_MIDDLE_BUTTON_UP, "MiddleUp" },
+                            { RI_MOUSE_BUTTON_4_DOWN, "Button4Down" }, { RI_MOUSE_BUTTON_4_UP, "Button4Up" },
+                            { RI_MOUSE_BUTTON_5_DOWN, "Button5Down" }, { RI_MOUSE_BUTTON_5_UP, "Button5Up" },
+                            { RI_MOUSE_WHEEL, "Wheel" }, { RI_MOUSE_HWHEEL, "HWheel" }
+                        };
+                        for (auto f : mapping) if (flags & f.bit) os << f.name << " ";
+                        std::lock_guard<std::mutex> lock(g_console);
+                        std::cout << os.str() << "\n" << std::flush;
+                    }
+                }
+            }
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void rawMouseListener(std::atomic<bool>& stop) {
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = rawWndProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"ElecomMxt4drProbeRawInputWnd";
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        std::lock_guard<std::mutex> lock(g_console);
+        std::cout << "[RawInput] RegisterClass FAILED " << GetLastError() << "\n";
+        return;
+    }
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"ELECOM HID Probe", WS_OVERLAPPED,
+                                0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+    if (!hwnd) {
+        std::lock_guard<std::mutex> lock(g_console);
+        std::cout << "[RawInput] CreateWindow FAILED " << GetLastError() << "\n";
+        return;
+    }
+    RAWINPUTDEVICE rid = {};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x02;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = hwnd;
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        g_rawReady.store(true);
+        std::lock_guard<std::mutex> lock(g_console);
+        std::cout << "[RawInput] Listening for regular M-XT4DR mouse buttons (1-5).\n";
+    } else {
+        std::lock_guard<std::mutex> lock(g_console);
+        std::cout << "[RawInput] Registration FAILED " << GetLastError() << "\n";
+    }
+    while (!stop.load()) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        Sleep(20);
+    }
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, instance);
+}
+
+
 struct Target {
     std::wstring path;
     std::string collection;
@@ -120,7 +210,7 @@ void monitor(Target d, std::atomic<bool>& stop) {
 } // namespace
 
 int main() {
-    std::cout << "ELECOM M-XT4DR HID PROBE  v1.0  [READ ONLY]\n"
+    std::cout << "ELECOM M-XT4DR HID PROBE  v1.1  [DEVICE READ ONLY]\n"
               << "Target VID:PID = 056E:00FD\n"
               << "No device changes, installs, registry writes, or network access.\n\n";
     GUID hidGuid;
@@ -219,21 +309,20 @@ int main() {
         return 2;
     }
     if (readable.empty()) {
-        std::cout << "No input interfaces accessible in user mode. This is a valid diagnostic result.\n"
-                  << "Press ENTER to close.\n";
-        std::cin.get();
-        return 0;
+        std::cout << "No HID input interfaces accessible in user mode; Raw Input test will still run.\n";
     }
 
     std::atomic<bool> stop{false};
     std::vector<std::thread> threads;
     for (const Target& t : readable) threads.emplace_back(monitor, t, std::ref(stop));
+    threads.emplace_back(rawMouseListener, std::ref(stop));
 
     std::cout << "\nTEST:\n"
               << "  1. Do NOT move the trackball while testing (avoid report spam).\n"
-              << "  2. Press the ring-finger Fn button 3 times slowly.\n"
-              << "  3. Press a known side button for comparison.\n"
-              << "  4. Copy the output, then press ENTER to finish.\n"
+              << "  2. Left/right-click normally: expect [COL01 RawInput] lines.\n"
+              << "  3. Press ring-finger Fn button 3 times slowly: look for vendor [COL] lines.\n"
+              << "  4. Press a known side button for comparison.\n"
+              << "  5. Copy the output, then press ENTER to finish.\n"
               << "  If nothing changes, report that too.\n\n"
               << "Listening... Press ENTER to stop.\n" << std::flush;
     std::string unused;
