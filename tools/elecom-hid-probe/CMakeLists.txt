@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(elecom_hid_probe LANGUAGES CXX)
+add_executable(elecom-hid-probe hid_probe.cpp)
+target_compile_features(elecom-hid-probe PRIVATE cxx_std_17)
+target_compile_definitions(elecom-hid-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(elecom-hid-probe PRIVATE hid setupapi)
